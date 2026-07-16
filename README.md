@@ -105,3 +105,59 @@ final_score = (0.5 * popularity_score) + (0.3 * rating_score) + (0.2 * recency_s
 ## Notification Idempotency
 
 Daily notifications use a per-day uniqueness rule on `(member_id, type, reference_id, DATE(sent_at))`. That means the daily job can be run repeatedly on the same day without duplicating `DUE_SOON` or `OVERDUE` messages for the same member and record. The job also naturally supports crash recovery: if some notifications were already inserted before a crash, the next run only creates the missing ones.
+
+## Pagination And Filters
+
+All existing list endpoints now use a shared pagination contract:
+
+```json
+{
+  "items": [],
+  "total": 0,
+  "page": 1,
+  "page_size": 20,
+  "total_pages": 0
+}
+```
+
+Supported query params on every paginated list endpoint:
+
+- `page` default `1`
+- `page_size` default `20`, max `100`
+
+Available filters:
+
+- `GET /books`: `genre`, `author`, `condition`, `available_only`
+- `GET /admin/users`: `role`, `membership_category`, `is_suspended`
+- `GET /fines/me`: `paid`
+- `GET /borrows/me`: no additional filters
+- `GET /reservations/me`: `status`
+- `GET /notifications/me`: `read`, `type`
+- `GET /admin/audit-log`: `action`, `admin_id`, `from_date`, `to_date`
+- `GET /holidays`: `from_date`, `to_date`, `description`
+- `GET /recommendations/{member_id}`: paginated recommendation list
+
+## SQL Injection Prevention
+
+All filtering is implemented with SQLAlchemy's query builder APIs instead of raw SQL string interpolation. That keeps user-supplied filter values bound as literals, even when they contain SQL-looking input. The regression test covering this is `tests/test_pagination.py::test_books_filter_treats_sql_injection_input_as_literal`.
+
+## Additional Edge Cases Covered
+
+- Returning a borrow record that does not belong to the current member returns a clean `404` instead of failing with a server error.
+- Deleting a book is blocked not only for active borrows, but also for `PENDING` or `FULFILLED` reservations tied to that book.
+- Holiday due-date extension stays dynamic: adding a holiday immediately affects new borrows, and deleting that holiday removes the extension for future borrows.
+- Suspended members are still able to view their borrow history through the borrow-history endpoint.
+
+## Time Zone Configuration
+
+All timestamps are stored in UTC. Display formatting now uses an admin-configurable library timezone backed by the `library_settings` table and the `PUT /admin/settings/timezone` endpoint. The default remains `Asia/Kolkata`, but admins can switch the display timezone without changing stored UTC values.
+
+## Testing
+
+The current automated suite contains `50` passing tests across authentication, books, borrowing, fines, reservations, notifications, recommendations, pagination/filtering, analytics, holiday behavior, configurable timezone behavior, concurrency protection, and regression coverage for edge cases.
+
+Final verification completed:
+
+- `venv\Scripts\python -m pytest` -> `50 passed`
+- `venv\Scripts\python -m compileall app tests` -> passed
+- `venv\Scripts\alembic upgrade head` against a fresh SQLite database -> passed from `0001_initial` to `0003_library_settings`

@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.database import utc_now
+from app.core.pagination import PageParams, build_paginated_response
 from app.models.book import Book, BookCopy, BookCopyStatus
 from app.models.borrow import BorrowRecord
 from app.models.notification import NotificationType
@@ -121,10 +122,24 @@ def cancel_reservation(db: Session, *, member: User, reservation_id: int) -> Res
     return reservation
 
 
-def list_member_reservations(db: Session, *, member_id: int) -> list[Reservation]:
-    return db.scalars(
-        select(Reservation).where(Reservation.member_id == member_id).order_by(Reservation.created_at.desc(), Reservation.id.desc())
+def list_member_reservations(
+    db: Session,
+    *,
+    member_id: int,
+    params: PageParams,
+    status: ReservationStatus | None = None,
+):
+    query = select(Reservation).where(Reservation.member_id == member_id)
+    if status is not None:
+        query = query.where(Reservation.status == status)
+
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = db.scalars(
+        query.order_by(Reservation.created_at.desc(), Reservation.id.desc())
+        .offset((params.page - 1) * params.page_size)
+        .limit(params.page_size)
     ).all()
+    return build_paginated_response(items=items, total=total, params=params)
 
 
 def fulfill_next_reservation_for_copy(

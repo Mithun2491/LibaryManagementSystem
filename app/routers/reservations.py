@@ -3,7 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_role
+from app.core.pagination import PageParams, PaginatedResponse, pagination_params
 from app.models.user import User, UserRole
+from app.models.reservation import ReservationStatus
 from app.schemas.reservation import ReservationRead
 from app.services.reservation_service import cancel_reservation, create_reservation, list_member_reservations, process_expired_reservations
 
@@ -26,9 +28,14 @@ def cancel_reservation_route(
     return cancel_reservation(db, member=member, reservation_id=reservation_id)
 
 
-@router.get("/reservations/me", response_model=list[ReservationRead])
-def reservations_me_route(db: Session = Depends(get_db), member: User = Depends(require_role(UserRole.MEMBER))):
-    return list_member_reservations(db, member_id=member.id)
+@router.get("/reservations/me", response_model=PaginatedResponse[ReservationRead])
+def reservations_me_route(
+    status: ReservationStatus | None = None,
+    params: PageParams = Depends(pagination_params),
+    db: Session = Depends(get_db),
+    member: User = Depends(require_role(UserRole.MEMBER)),
+):
+    return list_member_reservations(db, member_id=member.id, params=params, status=status)
 
 
 @admin_router.post("/reservations/process-expired", response_model=list[ReservationRead])

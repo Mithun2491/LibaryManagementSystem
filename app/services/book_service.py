@@ -3,8 +3,10 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.pagination import PageParams, build_paginated_response
 from app.core.database import utc_now
 from app.models.book import Book, BookCondition, BookCopy, BookCopyStatus, ConditionHistory, Genre
+from app.models.reservation import Reservation, ReservationStatus
 from app.services.audit_service import log_admin_action
 
 
@@ -86,7 +88,17 @@ def soft_delete_book(db: Session, *, book: Book, admin_id: int) -> None:
 
         raise HTTPException(status_code=409, detail="Cannot delete a book while one of its copies is currently borrowed")
 
-    # TODO: In Prompt 2, also block deletion when pending reservations exist for this book.
+    reservation = db.scalar(
+        select(Reservation).where(
+            Reservation.book_id == book.id,
+            Reservation.status.in_([ReservationStatus.PENDING, ReservationStatus.FULFILLED]),
+        )
+    )
+    if reservation:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=409, detail="Cannot delete a book with pending or fulfilled reservations")
+
     book.is_deleted = True
     book.deleted_at = utc_now()
     log_admin_action(
@@ -100,11 +112,39 @@ def soft_delete_book(db: Session, *, book: Book, admin_id: int) -> None:
     db.commit()
 
 
-def list_books(db: Session):
-    books = db.scalars(
-        select(Book).options(selectinload(Book.genres)).where(Book.is_deleted.is_(False)).order_by(Book.id)
+def list_books(
+    db: Session,
+    *,
+    params: PageParams,
+    genre: str | None = None,
+    author: str | None = None,
+    condition: BookCondition | None = None,
+    available_only: bool = False,
+):
+    query = select(Book.id).where(Book.is_deleted.is_(False))
+    if genre is not None:
+        query = query.join(Book.genres).where(Genre.name == genre)
+    if author is not None:
+        query = query.where(Book.author == author)
+    if condition is not None or available_only:
+        query = query.join(Book.copies)
+    if condition is not None:
+        query = query.where(BookCopy.condition == condition)
+    if available_only:
+        query = query.where(BookCopy.status == BookCopyStatus.AVAILABLE)
+
+    query = query.distinct()
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    book_ids = db.scalars(
+        query.order_by(Book.id).offset((params.page - 1) * params.page_size).limit(params.page_size)
     ).all()
-    book_ids = [book.id for book in books]
+
+    books = []
+    if book_ids:
+        books = db.scalars(
+            select(Book).options(selectinload(Book.genres)).where(Book.id.in_(book_ids)).order_by(Book.id)
+        ).all()
+
     counts = {}
     if book_ids:
         rows = db.execute(
@@ -114,7 +154,7 @@ def list_books(db: Session):
         ).all()
         counts = {book_id: count for book_id, count in rows}
 
-    return [
+    items = [
         {
             "id": book.id,
             "title": book.title,
@@ -126,6 +166,7 @@ def list_books(db: Session):
         }
         for book in books
     ]
+    return build_paginated_response(items=items, total=total, params=params)
 
 
 def get_book_detail(db: Session, *, book_id: int) -> Book | None:

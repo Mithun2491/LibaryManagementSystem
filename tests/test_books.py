@@ -3,7 +3,7 @@ def test_borrow_happy_path_decrements_available_count(client, member_token, book
     assert response.status_code == 200
 
     books = client.get("/books", headers={"Authorization": f"Bearer {member_token}"}).json()
-    assert books[0]["available_copy_count"] == 0
+    assert books["items"][0]["available_copy_count"] == 0
 
 
 def test_borrow_fails_when_no_copies_available(client, member_token, book_with_one_copy):

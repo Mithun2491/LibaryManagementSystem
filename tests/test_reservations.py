@@ -234,3 +234,28 @@ def test_two_concurrent_returns_only_one_fulfills_same_reservation(
     assert sorted(results) == [200, 200]
     assert fulfilled_count == 1
     assert on_hold_count == 1
+
+
+def test_delete_book_with_pending_reservation_is_rejected(
+    client, admin_token, member_user, db_session, auth_headers
+):
+    book = Book(title="Protected", author="Author", isbn="protected", publication_year=2020, genres=[Genre(name="Protected")])
+    db_session.add(book)
+    db_session.flush()
+    copy = BookCopy(book_id=book.id, condition=BookCondition.GOOD, status=BookCopyStatus.AVAILABLE)
+    db_session.add(copy)
+    db_session.flush()
+    db_session.add(
+        Reservation(
+            member_id=member_user.id,
+            book_id=book.id,
+            status=ReservationStatus.PENDING,
+            queue_position=1,
+            created_at=utc_now(),
+        )
+    )
+    db_session.commit()
+
+    response = client.delete(f"/admin/books/{book.id}", headers=auth_headers(admin_token))
+    assert response.status_code == 409
+    assert "pending or fulfilled reservations" in response.json()["detail"]

@@ -87,7 +87,7 @@ def test_fines_me_lists_paid_and_unpaid(client, member_token, book_with_one_copy
     client.post(f"/return/{borrow_id}", headers=_borrow_headers(member_token))
     response = client.get("/fines/me", headers=_borrow_headers(member_token))
     assert response.status_code == 200
-    assert len(response.json()) >= 1
+    assert len(response.json()["items"]) >= 1
 
 
 def test_fine_payment_is_idempotent(client, member_user, member_token, db_session, book_with_one_copy):
@@ -133,3 +133,129 @@ def test_concurrent_borrow_last_copy_exactly_one_succeeds(client, member_user, b
         thread.join()
 
     assert sorted(results) == [200, 409]
+
+
+def test_returning_borrow_record_not_owned_by_member_is_rejected_cleanly(
+    client, member_user, second_member_user, second_member_token, db_session, book_with_one_copy
+):
+    borrow = BorrowRecord(
+        member_id=member_user.id,
+        copy_id=book_with_one_copy.copies[0].id,
+        borrowed_at=utc_now() - timedelta(days=2),
+        due_at=utc_now() + timedelta(days=5),
+    )
+    book_with_one_copy.copies[0].status = "BORROWED"
+    db_session.add(borrow)
+    db_session.commit()
+
+    response = client.post(f"/return/{borrow.id}", headers=_borrow_headers(second_member_token))
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Borrow record not found for this member"
+
+
+def test_adding_holiday_extends_due_date_and_deleting_it_stops_extension(
+    client, admin_token, member_token, db_session, auth_headers
+):
+    target_date = (utc_now() + timedelta(days=14)).date().isoformat()
+    create_holiday = client.post(
+        "/admin/holidays",
+        json={"date": target_date, "description": "Dynamic holiday"},
+        headers=auth_headers(admin_token),
+    )
+    assert create_holiday.status_code == 201
+
+    holidays = client.get("/holidays", headers=auth_headers(member_token))
+    assert holidays.status_code == 200
+    assert any(item["date"] == target_date for item in holidays.json()["items"])
+
+    first_book = Book(title="Holiday A", author="Author", isbn="holiday-a", publication_year=2020, genres=[Genre(name="Holiday")])
+    second_book = Book(title="Holiday B", author="Author", isbn="holiday-b", publication_year=2020, genres=[Genre(name="Holiday 2")])
+    db_session.add_all([first_book, second_book])
+    db_session.flush()
+    db_session.add(BookCopy(book_id=first_book.id, condition=BookCondition.GOOD))
+    db_session.add(BookCopy(book_id=second_book.id, condition=BookCondition.GOOD))
+    db_session.commit()
+
+    first_borrow = client.post(f"/borrow/{first_book.id}", headers=auth_headers(member_token))
+    assert first_borrow.status_code == 200
+    assert target_date not in first_borrow.json()["due_at"]
+
+    delete_holiday = client.delete(f"/admin/holidays/{create_holiday.json()['id']}", headers=auth_headers(admin_token))
+    assert delete_holiday.status_code == 200
+
+    second_borrow = client.post(f"/borrow/{second_book.id}", headers=auth_headers(member_token))
+    assert second_borrow.status_code == 200
+    assert target_date in second_borrow.json()["due_at"]
+
+
+def test_suspended_member_can_still_view_borrow_history(client, member_user, member_token, db_session, book_with_one_copy):
+    borrow = BorrowRecord(
+        member_id=member_user.id,
+        copy_id=book_with_one_copy.copies[0].id,
+        borrowed_at=utc_now() - timedelta(days=3),
+        due_at=utc_now() + timedelta(days=4),
+        is_returned=False,
+    )
+    db_session.add(borrow)
+    member_user.is_suspended = True
+    db_session.commit()
+
+    response = client.get("/borrows/me", headers=_borrow_headers(member_token))
+    assert response.status_code == 200
+    assert response.json()["total"] >= 1
+    assert response.json()["items"][0]["member_id"] == member_user.id
+
+
+def test_membership_category_borrow_limits_differ(client, db_session, auth_headers):
+    client.post(
+        "/auth/register",
+        json={"email": "public@example.com", "password": "secret123", "membership_category": "GENERAL_PUBLIC"},
+    )
+    client.post("/auth/verify-email", json={"email": "public@example.com", "code": "123456"})
+    public_token = client.post("/auth/login", json={"email": "public@example.com", "password": "secret123"}).json()["access_token"]
+
+    client.post(
+        "/auth/register",
+        json={"email": "faculty@example.com", "password": "secret123", "membership_category": "FACULTY"},
+    )
+    client.post("/auth/verify-email", json={"email": "faculty@example.com", "code": "123456"})
+    faculty_token = client.post("/auth/login", json={"email": "faculty@example.com", "password": "secret123"}).json()["access_token"]
+
+    created_books = []
+    for idx in range(4):
+        book = Book(title=f"Limit {idx}", author="Author", isbn=f"limit-{idx}", publication_year=2020, genres=[Genre(name=f"LimitG{idx}")])
+        db_session.add(book)
+        db_session.flush()
+        db_session.add(BookCopy(book_id=book.id, condition=BookCondition.GOOD))
+        created_books.append(book)
+    db_session.commit()
+
+    for book in created_books[:3]:
+        assert client.post(f"/borrow/{book.id}", headers=auth_headers(public_token)).status_code == 200
+    public_fourth = client.post(f"/borrow/{created_books[3].id}", headers=auth_headers(public_token))
+    faculty_fourth = client.post(f"/borrow/{created_books[3].id}", headers=auth_headers(faculty_token))
+
+    assert public_fourth.status_code == 400
+    assert faculty_fourth.status_code == 200
+
+
+def test_admin_can_configure_library_timezone_for_display(
+    client, admin_token, member_token, db_session, auth_headers
+):
+    book = Book(title="Timezone Book", author="Author", isbn="timezone-book", publication_year=2020, genres=[Genre(name="Timezone")])
+    db_session.add(book)
+    db_session.flush()
+    db_session.add(BookCopy(book_id=book.id, condition=BookCondition.GOOD))
+    db_session.commit()
+
+    update = client.put(
+        "/admin/settings/timezone",
+        json={"timezone_name": "UTC"},
+        headers=auth_headers(admin_token),
+    )
+    assert update.status_code == 200
+    assert update.json()["timezone_name"] == "UTC"
+
+    borrow = client.post(f"/borrow/{book.id}", headers=auth_headers(member_token))
+    assert borrow.status_code == 200
+    assert borrow.json()["due_at"].endswith("+00:00")

@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_role
-from app.models.book import Book, BookCopy
+from app.core.pagination import PageParams, PaginatedResponse, pagination_params
+from app.models.book import Book, BookCondition, BookCopy
 from app.models.user import User, UserRole
 from app.schemas.book import BookCreate, BookDetailRead, BookListRead, BookUpdate, CopyConditionUpdate
 from app.services.book_service import create_book, get_book_detail, list_books, soft_delete_book, update_book, update_copy_condition
@@ -48,9 +49,23 @@ def update_copy_condition_route(
     return update_copy_condition(db, copy=copy, new_condition=payload.condition, admin_id=admin.id)
 
 
-@router.get("/books", response_model=list[BookListRead], dependencies=[Depends(require_role(UserRole.MEMBER))])
-def list_books_route(db: Session = Depends(get_db)):
-    return list_books(db)
+@router.get("/books", response_model=PaginatedResponse[BookListRead], dependencies=[Depends(require_role(UserRole.MEMBER))])
+def list_books_route(
+    genre: str | None = None,
+    author: str | None = None,
+    condition: BookCondition | None = None,
+    available_only: bool = False,
+    params: PageParams = Depends(pagination_params),
+    db: Session = Depends(get_db),
+):
+    return list_books(
+        db,
+        params=params,
+        genre=genre,
+        author=author,
+        condition=condition,
+        available_only=available_only,
+    )
 
 
 @router.get("/books/{book_id}", response_model=BookDetailRead, dependencies=[Depends(require_role(UserRole.MEMBER))])

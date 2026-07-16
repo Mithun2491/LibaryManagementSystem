@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session, joinedload
 
 from config import (
     FINE_LIMIT_BEFORE_BLOCKED,
-    LIBRARY_TIMEZONE,
     MEMBERSHIP_RULES,
     STRIKES_BEFORE_SUSPENSION,
     STRIKE_THRESHOLD_DAYS_LATE,
 )
 from app.core.database import utc_now
+from app.core.library_timezone import get_active_library_timezone
+from app.core.pagination import PageParams, build_paginated_response
 from app.models.book import Book, BookCopy, BookCopyStatus
 from app.models.borrow import BorrowRecord
 from app.models.holiday import Holiday
@@ -28,7 +29,7 @@ from app.services.reservation_service import fulfill_next_reservation_for_copy, 
 def to_library_timezone(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(ZoneInfo(LIBRARY_TIMEZONE))
+    return dt.astimezone(ZoneInfo(get_active_library_timezone()))
 
 
 def push_due_date_past_holidays(db: Session, due_at: datetime) -> datetime:
@@ -173,7 +174,24 @@ def pay_fine(db: Session, *, member: User, borrow_id: int) -> tuple[str, BorrowR
     return "Fine paid successfully", borrow
 
 
-def list_member_fines(db: Session, *, member_id: int) -> list[BorrowRecord]:
-    return db.scalars(
-        select(BorrowRecord).where(BorrowRecord.member_id == member_id, BorrowRecord.fine_amount >= 0).order_by(BorrowRecord.id.desc())
+def list_member_fines(db: Session, *, member_id: int, params: PageParams, paid: bool | None = None):
+    query = select(BorrowRecord).where(BorrowRecord.member_id == member_id, BorrowRecord.fine_amount >= 0)
+    if paid is not None:
+        query = query.where(BorrowRecord.fine_paid.is_(paid))
+
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = db.scalars(
+        query.order_by(BorrowRecord.id.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size)
     ).all()
+    return build_paginated_response(items=items, total=total, params=params)
+
+
+def list_member_borrow_history(db: Session, *, member_id: int, params: PageParams):
+    query = select(BorrowRecord).where(BorrowRecord.member_id == member_id)
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = db.scalars(
+        query.order_by(BorrowRecord.borrowed_at.desc(), BorrowRecord.id.desc())
+        .offset((params.page - 1) * params.page_size)
+        .limit(params.page_size)
+    ).all()
+    return build_paginated_response(items=items, total=total, params=params)

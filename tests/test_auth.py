@@ -19,6 +19,17 @@ def test_register_and_login_returns_valid_jwt(client):
     assert payload["type"] == "access"
 
 
+def test_refresh_token_returns_new_access_token(client):
+    client.post(
+        "/auth/register",
+        json={"email": "refresh@example.com", "password": "secret123", "membership_category": "STUDENT"},
+    )
+    login = client.post("/auth/login", json={"email": "refresh@example.com", "password": "secret123"})
+    refresh_response = client.post("/auth/refresh", json={"refresh_token": login.json()["refresh_token"]})
+    assert refresh_response.status_code == 200
+    assert "access_token" in refresh_response.json()
+
+
 def test_login_with_wrong_password_fails(client, member_user):
     response = client.post("/auth/login", json={"email": member_user.email, "password": "wrong"})
     assert response.status_code == 401

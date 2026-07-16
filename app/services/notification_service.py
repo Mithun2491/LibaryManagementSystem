@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import utc_now
+from app.core.pagination import PageParams, build_paginated_response
 from app.models.notification import Notification, NotificationType
 
 
@@ -56,10 +57,27 @@ def create_daily_notification(
     return notification
 
 
-def list_member_notifications(db: Session, *, member_id: int) -> list[Notification]:
-    return db.scalars(
-        select(Notification).where(Notification.member_id == member_id).order_by(Notification.sent_at.desc(), Notification.id.desc())
+def list_member_notifications(
+    db: Session,
+    *,
+    member_id: int,
+    params: PageParams,
+    read: bool | None = None,
+    notification_type: NotificationType | None = None,
+):
+    query = select(Notification).where(Notification.member_id == member_id)
+    if read is not None:
+        query = query.where(Notification.read.is_(read))
+    if notification_type is not None:
+        query = query.where(Notification.type == notification_type)
+
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = db.scalars(
+        query.order_by(Notification.sent_at.desc(), Notification.id.desc())
+        .offset((params.page - 1) * params.page_size)
+        .limit(params.page_size)
     ).all()
+    return build_paginated_response(items=items, total=total, params=params)
 
 
 def mark_notification_read(db: Session, *, member_id: int, notification_id: int) -> Notification:
